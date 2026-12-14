@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>About | Ahmad Al Ali</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Caveat:wght@500;600;700&family=Inter:wght@400;500;600&family=Space+Grotesk:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="css/style.css?v=20261214">
+</head>
+<body>
+  <header class="site-header">
+    <div class="inner">
+      <a class="brand" href="index.html">Ahmad Al Ali</a>
+      <nav class="site-nav" aria-label="Main">
+      <a href="index.html">Home</a>
+      <a href="about.html" aria-current="page">About me</a>
+      <a href="resume.html">Resume</a>
+      <a href="instruction-set.html">Instruction Set</a>
+      <a href="battery-compression-fixture.html">Battery Compression Fixture</a>
+      <a href="mystery-scale.html">Mystery Scale</a>
+      <a href="advanced-alarm-clock.html">Advanced Alarm Clock</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <section class="about-top">
+      <div class="text">
+        <h1 class="section-title">About me</h1>
+        <div class="prose" data-slot="about.paragraph" data-layout="text" data-hint="About me paragraph"></div>
+      </div>
+      <div data-slot="about.photo" data-layout="photo" data-fit="whole" data-hint="Picture of me"></div>
+    </section>
+
+    <section class="about-gallery">
+      <figure>
+        <div data-slot="about.instruction" data-layout="tile" data-link="instruction-set.html" data-hint="Image of the Instruction Set"></div>
+        <figcaption><a href="instruction-set.html">Instruction Set &rarr;</a></figcaption>
+      </figure>
+      <figure>
+        <div data-slot="about.cad" data-layout="tile" data-link="battery-compression-fixture.html" data-hint="Image of ME360 CAD model"></div>
+        <figcaption><a href="battery-compression-fixture.html">Battery Compression Fixture &rarr;</a></figcaption>
+      </figure>
+      <figure>
+        <div data-slot="about.scale" data-layout="tile" data-link="mystery-scale.html" data-hint="Image of the Mystery Scale"></div>
+        <figcaption><a href="mystery-scale.html">Mystery Scale &rarr;</a></figcaption>
+      </figure>
+      <figure>
+        <div data-slot="about.clock" data-layout="tile" data-link="advanced-alarm-clock.html" data-hint="Image of the Advanced Alarm Clock"></div>
+        <figcaption><a href="advanced-alarm-clock.html">Advanced Alarm Clock &rarr;</a></figcaption>
+      </figure>
+    </section>
+  </main>
+
+  <!-- temporary editor: removed when the content is finalized -->
+  <script src="js/editor.js"></script>
+</body>
+</html>
