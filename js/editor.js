@@ -4,12 +4,27 @@
 
 (async function () {
   const root = document.documentElement;
+  // ?ep-export=1: loaded by the Export button in a hidden frame; render the final look only.
+  const exportFrame = new URLSearchParams(location.search).has("ep-export");
   let content;
+  // "server": editor-server.js saves to content/. "browser": no server (e.g. GitHub Pages),
+  // so edits and uploaded files are kept in this browser (IndexedDB) until exported.
+  let mode = "server";
   try {
     const r = await fetch("/api/content", { cache: "no-store" });
     if (!r.ok) throw new Error();
     content = await r.json();
   } catch {
+    if (location.protocol === "http:" || location.protocol === "https:") {
+      try {
+        content = await BrowserStore.loadContent();
+        mode = "browser";
+      } catch (e) {
+        console.warn("Browser storage unavailable", e);
+      }
+    }
+  }
+  if (!content) {
     root.classList.add("no-editor");
     console.info("E-portfolio editor is off: start it with `node editor-server.js` to edit.");
     // Say so on the page, so it doesn't just look finished.
@@ -20,7 +35,7 @@
       "padding:12px 18px;border-radius:12px;background:#14161a;color:#faead5;font:500 15px/1.45 Inter,system-ui,sans-serif;box-shadow:0 8px 24px rgba(0,0,0,.25);text-align:center";
     note.textContent = location.protocol === "file:"
       ? "Editing mode is off because this page was opened as a file. Close it and double-click \u201cStart Editor.cmd\u201d in this folder instead."
-      : "Editing mode is off because the editor isn\u2019t running. Double-click \u201cStart Editor.cmd\u201d in this folder, then reload this page.";
+      : "Editing mode is off because this browser won\u2019t let the page save anything. Try another browser, or leave private browsing.";
     document.body.appendChild(note);
     return;
   }
@@ -28,18 +43,22 @@
   /* ---------- toolbar ---------- */
   const bar = document.createElement("div");
   bar.className = "ep-toolbar";
+  const savedText = mode === "browser" ? "Saved in this browser" : "All changes saved";
   bar.innerHTML = `
     <span class="ep-dot" aria-hidden="true"></span>
-    <span class="ep-status" role="status">All changes saved</span>
+    <span class="ep-status" role="status">${savedText}</span>
+    ${mode === "browser" ? `<button type="button" class="ep-export" title="Download the finished site as a .zip, ready to upload to GitHub Pages">Export site</button>` : ""}
     <button type="button" class="ep-toggle"></button>`;
-  document.body.appendChild(bar);
+  if (!exportFrame) document.body.appendChild(bar);
   const statusEl = bar.querySelector(".ep-status");
   const toggle = bar.querySelector(".ep-toggle");
+  const exportBtn = bar.querySelector(".ep-export");
+  if (exportBtn) exportBtn.addEventListener("click", () => exportSite());
 
   // A page with <body data-final-look> opens in the final look and remembers its own toggle.
   const finalLook = document.body.hasAttribute("data-final-look");
   const modeKey = finalLook ? "ep-edit:" + location.pathname : "ep-edit";
-  let editing = finalLook ? localStorage.getItem(modeKey) === "on" : localStorage.getItem(modeKey) !== "off";
+  let editing = exportFrame ? false : finalLook ? localStorage.getItem(modeKey) === "on" : localStorage.getItem(modeKey) !== "off";
   function applyMode() {
     root.classList.toggle("ep-editing", editing);
     toggle.textContent = editing ? "Preview final look" : "Back to editing";
@@ -59,17 +78,22 @@
   }
   async function save(id, value) {
     content[id] = value;
+    if (exportFrame) return;
     pending++;
     setStatus("Saving…", "busy");
     try {
-      const r = await fetch("/api/slot/" + encodeURIComponent(id), {
-        method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(value),
-      });
-      if (!r.ok) throw new Error(r.status);
-      if (--pending === 0) setStatus("All changes saved", "");
+      if (mode === "browser") {
+        await BrowserStore.saveSlot(id, value);
+      } else {
+        const r = await fetch("/api/slot/" + encodeURIComponent(id), {
+          method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(value),
+        });
+        if (!r.ok) throw new Error(r.status);
+      }
+      if (--pending === 0) setStatus(savedText, "");
     } catch (e) {
       pending--;
-      setStatus("Not saved. Is editor-server.js running?", "error");
+      setStatus(mode === "browser" ? "Not saved. This browser may be out of storage space." : "Not saved. Is editor-server.js running?", "error");
     }
   }
   function debounce(fn, ms) {
@@ -77,6 +101,7 @@
     return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); };
   }
   async function upload(file) {
+    if (mode === "browser") return BrowserStore.addFile(file);
     const r = await fetch("/api/upload?name=" + encodeURIComponent(file.name), { method: "POST", body: file });
     if (!r.ok) throw new Error("upload failed");
     const { src } = await r.json();
@@ -1043,4 +1068,210 @@
   });
   applyMode();
   setupFormatBar();
+  root.classList.add("ep-ready");
+
+  /* ---------- export (browser mode): the finished site as a .zip ---------- */
+  async function exportSite() {
+    if (!exportBtn || exportBtn.disabled) return;
+    exportBtn.disabled = true;
+    const label = exportBtn.textContent;
+    exportBtn.textContent = "Exporting…";
+    let ifr;
+    try {
+      const pages = [...new Set(["index.html", ...[...document.querySelectorAll(".site-nav a[href], a.brand[href]")]
+        .map((a) => a.getAttribute("href")).filter((h) => /^[\w.-]+\.html$/.test(h))])];
+      const files = [];
+      const localIds = new Set();
+      ifr = document.createElement("iframe");
+      ifr.setAttribute("aria-hidden", "true");
+      ifr.style.cssText = "position:fixed;left:0;top:0;width:1280px;height:800px;opacity:0;pointer-events:none;border:0;z-index:-1";
+      document.body.appendChild(ifr);
+      for (const page of pages) {
+        setStatus(`Exporting ${page}…`, "busy");
+        ifr.src = page + "?ep-export=1&t=" + Date.now();
+        await new Promise((res) => { ifr.onload = res; });
+        const d = ifr.contentDocument, w = ifr.contentWindow;
+        for (let t = 0; t < 100 && !d.documentElement.classList.contains("ep-ready"); t++) await sleep(100);
+        if (d.fonts) await d.fonts.ready;
+        await sleep(900); // let layout.js settle
+        const clone = d.documentElement.cloneNode(true);
+        clone.querySelectorAll('.ep-toolbar, .fmt-bar, .fmt-pop, .crop-overlay, .lightbox, .ep-off-note, script[src^="js/editor.js"]').forEach((e) => e.remove());
+        const walker = d.createTreeWalker(clone, NodeFilter.SHOW_COMMENT);
+        const comments = [];
+        for (let n = walker.nextNode(); n; n = walker.nextNode()) comments.push(n);
+        comments.forEach((c) => c.remove());
+        clone.querySelectorAll("[data-slot]").forEach((s) => {
+          s.querySelectorAll(".slot-hint, .slot-actions, input[type=file], [hidden]").forEach((e) => e.remove());
+          if (s.classList.contains("is-empty")) s.innerHTML = "";
+        });
+        const attrs = ["contenteditable", "spellcheck", "data-placeholder", "data-count", "data-hint", "data-hint-label"];
+        clone.querySelectorAll(attrs.map((a) => `[${a}]`).join(",")).forEach((e) => attrs.forEach((a) => e.removeAttribute(a)));
+        clone.querySelectorAll(".project-intro").forEach((i) => i.style.removeProperty("grid-template-columns"));
+        clone.querySelectorAll(".fmt-selected, .is-copied").forEach((e) => e.classList.remove("fmt-selected", "is-copied"));
+        clone.querySelectorAll('[style=""]').forEach((e) => e.removeAttribute("style"));
+        clone.removeAttribute("class");
+        if (!clone.querySelector('script[src^="js/site.js"]')) {
+          const s = d.createElement("script");
+          s.src = "js/site.js"; s.defer = true;
+          clone.querySelector("body").appendChild(s);
+        }
+        let html = "<!DOCTYPE html>\n" + clone.outerHTML.replace(/\n\s*\n\s*\n/g, "\n\n");
+        // files kept in the browser: point them at content/uploads/<id>
+        for (const [url, id] of w.EPBrowserStore.urlIds()) {
+          if (html.includes(url)) { html = html.split(url).join("content/uploads/" + id); localIds.add(id); }
+        }
+        files.push({ name: page, data: html });
+      }
+      ifr.remove(); ifr = null;
+      setStatus("Packing files…", "busy");
+      for (const f of ["css/style.css", "js/layout.js", "js/site.js"]) {
+        const r = await fetch(f, { cache: "no-store" });
+        if (r.ok) files.push({ name: f, data: new Uint8Array(await r.arrayBuffer()) });
+      }
+      files.push({ name: ".nojekyll", data: "" });
+      for (const id of localIds) {
+        const rec = await BrowserStore.getFile(id);
+        if (rec) files.push({ name: "content/uploads/" + id, data: new Uint8Array(await rec.blob.arrayBuffer()) });
+      }
+      // files that came with the template itself (already on the server)
+      const have = new Set(files.map((f) => f.name));
+      const linked = new Set(files.filter((f) => f.name.endsWith(".html"))
+        .flatMap((f) => f.data.match(/content\/uploads\/[^"'#?)\s]+/g) || []).map((p) => decodeURIComponent(p)));
+      for (const p of linked) {
+        if (have.has(p)) continue;
+        try { const r = await fetch(p); if (r.ok) files.push({ name: p, data: new Uint8Array(await r.arrayBuffer()) }); } catch {}
+      }
+      const blob = makeZip(files);
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = "e-portfolio-site.zip";
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+      setStatus("Exported e-portfolio-site.zip", "");
+    } catch (e) {
+      console.error(e);
+      setStatus("Export failed. Please try again.", "error");
+    } finally {
+      if (ifr) ifr.remove();
+      exportBtn.disabled = false;
+      exportBtn.textContent = label;
+    }
+  }
+  function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
 })();
+
+/* ---------- browser storage (used when there is no editor-server.js, e.g. on GitHub Pages) ---------- */
+// Text and settings live in IndexedDB under "kv/content"; uploaded files under "files/<id>".
+// In memory a file's src is a blob: URL and f.local holds its id; stored, its src is "local:<id>".
+var EPBrowserStore = (window.EPBrowserStore = (function () {
+  const DB = "ep-editor:" + location.pathname.replace(/[^/]*$/, "");
+  let dbp;
+  function open() {
+    return dbp || (dbp = new Promise((res, rej) => {
+      const r = indexedDB.open(DB, 1);
+      r.onupgradeneeded = () => { r.result.createObjectStore("kv"); r.result.createObjectStore("files"); };
+      r.onsuccess = () => res(r.result);
+      r.onerror = () => rej(r.error);
+    }));
+  }
+  async function req(store, fn, write) {
+    const db = await open();
+    return new Promise((res, rej) => {
+      const t = db.transaction(store, write ? "readwrite" : "readonly");
+      const q = fn(t.objectStore(store));
+      t.oncomplete = () => res(q && q.result);
+      t.onerror = t.onabort = () => rej(t.error);
+    });
+  }
+  const urls = new Map(); // id -> blob: URL
+  function urlFor(id, blob) {
+    if (!urls.has(id)) urls.set(id, URL.createObjectURL(blob));
+    return urls.get(id);
+  }
+  function walk(o, cb) {
+    if (Array.isArray(o)) o.forEach((x) => walk(x, cb));
+    else if (o && typeof o === "object") {
+      if (typeof o.src === "string" && o.src.startsWith("local:")) cb(o);
+      for (const k in o) walk(o[k], cb);
+    }
+  }
+  function forStorage(value) {
+    return JSON.parse(JSON.stringify(value, (k, v) =>
+      v && typeof v === "object" && !Array.isArray(v) && v.local ? Object.assign({}, v, { src: "local:" + v.local }) : v));
+  }
+  return {
+    async loadContent() {
+      if (!window.indexedDB) throw new Error("IndexedDB unavailable");
+      let c = await req("kv", (s) => s.get("content"));
+      if (!c) {
+        try { const r = await fetch("content/content.json", { cache: "no-store" }); c = r.ok ? await r.json() : {}; } catch { c = {}; }
+        await req("kv", (s) => s.put(c, "content"), true);
+      }
+      const refs = [];
+      walk(c, (f) => refs.push(f));
+      for (const f of refs) {
+        const id = f.src.slice(6);
+        const rec = await req("files", (s) => s.get(id));
+        if (rec) { f.local = id; f.src = urlFor(id, rec.blob); }
+      }
+      if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+      return c;
+    },
+    async saveSlot(id, value) {
+      const v = forStorage(value);
+      const db = await open();
+      await new Promise((res, rej) => {
+        const t = db.transaction("kv", "readwrite");
+        const s = t.objectStore("kv");
+        const g = s.get("content");
+        g.onsuccess = () => { const c = g.result || {}; c[id] = v; s.put(c, "content"); };
+        t.oncomplete = res;
+        t.onerror = t.onabort = () => rej(t.error);
+      });
+    },
+    async addFile(file) {
+      const safe = (file.name || "file").replace(/[^a-z0-9._-]+/gi, "-").slice(-80);
+      const id = `${Date.now()}-${Math.random().toString(16).slice(2, 8)}-${safe}`;
+      await req("files", (s) => s.put({ blob: file, name: file.name, type: file.type || "" }, id), true);
+      return { src: urlFor(id, file), local: id, name: file.name, type: file.type || "" };
+    },
+    getFile(id) { return req("files", (s) => s.get(id)); },
+    urlIds() { return [...urls].map(([id, url]) => [url, id]); },
+  };
+})());
+var BrowserStore = EPBrowserStore;
+
+/* ---------- a plain (stored, uncompressed) .zip ---------- */
+function makeZip(files) {
+  const enc = new TextEncoder();
+  const table = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; table[n] = c >>> 0; }
+  const crc32 = (b) => { let c = 0xffffffff; for (let i = 0; i < b.length; i++) c = table[(c ^ b[i]) & 0xff] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
+  const now = new Date();
+  const dosTime = (now.getHours() << 11) | (now.getMinutes() << 5) | (now.getSeconds() >> 1);
+  const dosDate = ((now.getFullYear() - 1980) << 9) | ((now.getMonth() + 1) << 5) | now.getDate();
+  const parts = [], central = [];
+  let offset = 0;
+  for (const f of files) {
+    const data = typeof f.data === "string" ? enc.encode(f.data) : f.data;
+    const name = enc.encode(f.name);
+    const crc = crc32(data);
+    const h = new DataView(new ArrayBuffer(30));
+    h.setUint32(0, 0x04034b50, true); h.setUint16(4, 20, true); h.setUint16(6, 0x0800, true); h.setUint16(8, 0, true);
+    h.setUint16(10, dosTime, true); h.setUint16(12, dosDate, true); h.setUint32(14, crc, true);
+    h.setUint32(18, data.length, true); h.setUint32(22, data.length, true); h.setUint16(26, name.length, true); h.setUint16(28, 0, true);
+    parts.push(h, name, data);
+    const c = new DataView(new ArrayBuffer(46));
+    c.setUint32(0, 0x02014b50, true); c.setUint16(4, 20, true); c.setUint16(6, 20, true); c.setUint16(8, 0x0800, true); c.setUint16(10, 0, true);
+    c.setUint16(12, dosTime, true); c.setUint16(14, dosDate, true); c.setUint32(16, crc, true);
+    c.setUint32(20, data.length, true); c.setUint32(24, data.length, true); c.setUint16(28, name.length, true);
+    c.setUint32(42, offset, true);
+    central.push(c, name);
+    offset += 30 + name.length + data.length;
+  }
+  const size = central.reduce((n, p) => n + p.byteLength, 0);
+  const end = new DataView(new ArrayBuffer(22));
+  end.setUint32(0, 0x06054b50, true); end.setUint16(8, files.length, true); end.setUint16(10, files.length, true);
+  end.setUint32(12, size, true); end.setUint32(16, offset, true);
+  return new Blob([...parts, ...central, end], { type: "application/zip" });
+}
