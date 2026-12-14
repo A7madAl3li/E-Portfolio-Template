@@ -12,6 +12,16 @@
   } catch {
     root.classList.add("no-editor");
     console.info("E-portfolio editor is off: start it with `node editor-server.js` to edit.");
+    // Say so on the page, so it doesn't just look finished.
+    const note = document.createElement("div");
+    note.className = "ep-off-note";
+    note.setAttribute("role", "status");
+    note.style.cssText = "position:fixed;left:50%;bottom:20px;transform:translateX(-50%);z-index:60;max-width:min(640px,calc(100vw - 24px));" +
+      "padding:12px 18px;border-radius:12px;background:#14161a;color:#faead5;font:500 15px/1.45 Inter,system-ui,sans-serif;box-shadow:0 8px 24px rgba(0,0,0,.25);text-align:center";
+    note.textContent = location.protocol === "file:"
+      ? "Editing mode is off because this page was opened as a file. Close it and double-click \u201cStart Editor.cmd\u201d in this folder instead."
+      : "Editing mode is off because the editor isn\u2019t running. Double-click \u201cStart Editor.cmd\u201d in this folder, then reload this page.";
+    document.body.appendChild(note);
     return;
   }
 
